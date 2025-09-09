@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Chat Web (Nuntius)</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin:0; padding:20px; background:#f4f7fb; }
+    #chat { max-width:800px; margin:auto; }
+    #log { height:400px; border:1px solid #ccc; background:#fff; overflow:auto; padding:8px; }
+    #controls, #room { margin-top:10px; }
+    #text { width:70%; padding:6px; }
+    .system { color:#666; font-style:italic; }
+    .me { color:#1a73e8; }
+    .private { color:#b24197; }
+    a.download { color:#2b7; text-decoration:none; }
+    img.preview { max-width:200px; max-height:200px; margin-top:5px; border:1px solid #ccc; }
+    embed.preview { border:1px solid #ccc; margin-top:5px; }
+    pre.preview { background:#eee; padding:5px; max-height:200px; overflow:auto; }
+  </style>
+</head>
+<body>
+  <div id="chat">
+    <h2>Chat Web (Nuntius)</h2>
+    <div id="log"></div>
+
+    <div id="controls">
+      Usuario: <input id="username" /> <button id="join">Unirse</button>
+    </div>
+
+    <div id="message">
+      <p style="font-size:italic; color:#666; margin:5px 0;">
+        Iniciar chat privado: /private "Nombre"<br>
+        Finalizar chat privado: /end
+      </p>
+    </div> 
+
+    <div id="room" style="display:none">
+      <input id="text" placeholder="Escribe..." />
+      <button id="send">Enviar</button>
+      <button id="sendFile">Enviar archivo</button>
+      <input id="fileInput" type="file" style="display:none" />
+    </div>
+  </div>
+
+<script>
+let ws=null, username=null;
+const log=document.getElementById('log');
+const MAX_FILE_SIZE = 5 * 1024 * 1024; // ✅ límite: 5 MB
+
+function addLog(html,cls){
+  const p=document.createElement('div'); 
+  if(cls) p.className=cls; 
+  p.innerHTML=html;
+  log.appendChild(p); 
+  log.scrollTop=log.scrollHeight;
+}
+
+document.getElementById('join').onclick=()=>{
+  username=document.getElementById('username').value.trim();
+  if(!username){alert("Ingresa nombre");return;}
+
+  let protocol = location.protocol === "https:" ? "wss" : "ws";
+  ws=new WebSocket(`${protocol}://${location.host}/ws`);
+  
+  ws.onopen=()=>{ 
+    ws.send(JSON.stringify({type:"introduce", username})); 
+    document.getElementById('controls').style.display="none";
+    document.getElementById('room').style.display="block"; 
+  };
+  ws.onmessage=(ev)=>{ let obj=JSON.parse(ev.data); handle(obj); };
+  ws.onclose=()=>addLog("Desconectado","system");
+};
+
+function handle(o){
+  if(o.type=="system"){ addLog(o.text,"system"); }
+  else if(o.type=="message"){
+    if(o.from===username){ addLog(`<strong class="me">${o.from}:</strong> ${o.text}`,"me"); }
+    else{ addLog(`<strong>${o.from}:</strong> ${o.text}`); }
+  }
+  else if(o.type=="private_message"){
+    if(o.from===username){ addLog(`<strong class="me">(Privado ${o.from}):</strong> ${o.text}`,"me"); }
+    else{ addLog(`<strong class="private">(Privado ${o.from}):</strong> ${o.text}`,"private"); }
+  }
+  else if(o.type=="file"){
+    const fileExt = o.filename.split('.').pop().toLowerCase();
+    let content = "";
+
+    // ✅ Vista previa para imágenes
+    if(["jpg","jpeg","png","gif","webp"].includes(fileExt)){
+      content = `<div><strong>${o.from}:</strong><br>
+                   <img class="preview" src="data:image/${fileExt};base64,${o.data}" />
+                   <br><a href="data:image/${fileExt};base64,${o.data}" download="${o.filename}">⬇️ Descargar</a>
+                 </div>`;
+    }
+    // ✅ Vista previa para PDF
+    else if(fileExt==="pdf"){
+      content = `<div><strong>${o.from}:</strong><br>
+                   <embed class="preview" src="data:application/pdf;base64,${o.data}" type="application/pdf" width="300" height="200"/>
+                   <br><a href="data:application/pdf;base64,${o.data}" download="${o.filename}">⬇️ Descargar PDF</a>
+                 </div>`;
+    }
+    // ✅ Vista previa para TXT
+    else if(fileExt==="txt"){
+      const decodedText = atob(o.data);
+      content = `<div><strong>${o.from}:</strong><br>
+                   <pre class="preview">${decodedText}</pre>
+                   <br><a href="data:text/plain;base64,${o.data}" download="${o.filename}">⬇️ Descargar TXT</a>
+                 </div>`;
+    }
+    // ❌ Otros archivos → solo enlace
+    else {
+      content = `<a class="download" href="data:application/octet-stream;base64,${o.data}" download="${o.filename}">
+                   📎 ${o.from} envió archivo: ${o.filename}
+                 </a>`;
+    }
+
+    addLog(content);
+  }
+}
+
+document.getElementById('send').onclick=()=>{
+  const t=document.getElementById('text').value.trim(); 
+  if(!t) return;
+  ws.send(JSON.stringify({type:"message", text:t}));
+  document.getElementById('text').value="";
+};
+
+document.getElementById('sendFile').onclick=()=>{
+  document.getElementById('fileInput').click();
+};
+document.getElementById('fileInput').onchange=(e)=>{
+  const file=e.target.files[0]; if(!file) return;
+
+  // ✅ Verificar tamaño
+  if(file.size > MAX_FILE_SIZE){
+    alert(`El archivo supera el límite de ${MAX_FILE_SIZE/1024/1024} MB`);
+    return;
+  }
+
+  const reader=new FileReader();
+  reader.onload=()=>{
+    const b64=reader.result.split(",")[1];
+    ws.send(JSON.stringify({type:"file", filename:file.name, data:b64}));
+    addLog(`<span class="me">📤 Enviaste archivo: ${file.name}</span>`,"me");
+  };
+  reader.readAsDataURL(file);
+};
+</script>
+</body>
+</html>
